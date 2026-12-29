@@ -12,6 +12,7 @@ import re
 import warnings
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from trackers.cli.eval import eval_command
@@ -35,6 +36,21 @@ def sample_mot_files(tmp_path: Path) -> tuple[Path, Path]:
 
 class TestEvaluateMOTSequence:
     """MOT sequence evaluation: single-metric, multi-metric, and output formats."""
+
+    @pytest.mark.skipif(np.iinfo(np.intp).bits < 64, reason="requires 64-bit IDs")
+    def test_large_tracker_id_switch_survives_loading(self, tmp_path: Path) -> None:
+        """Two perfect box matches with adjacent large tracker IDs must count as an identity switch."""
+        gt_path = tmp_path / "gt.txt"
+        tracker_path = tmp_path / "tracker.txt"
+        gt_path.write_text("1,7,0,0,10,10,1,1\n2,7,0,0,10,10,1,1\n", encoding="utf-8")
+        tracker_path.write_text(f"1,{2**53},0,0,10,10,1\n2,{2**53 + 1},0,0,10,10,1\n", encoding="utf-8")
+
+        result = evaluate_mot_sequence(gt_path, tracker_path, metrics=["CLEAR", "HOTA", "Identity"])
+
+        assert result.CLEAR is not None and result.CLEAR.IDSW == 1
+        assert result.CLEAR.MOTA == pytest.approx(0.5)
+        assert result.HOTA is not None and result.HOTA.HOTA == pytest.approx(np.sqrt(0.5))
+        assert result.Identity is not None and result.Identity.IDF1 == pytest.approx(0.5)
 
     @pytest.mark.parametrize(
         ("metric", "check_field", "other_metrics"),

@@ -433,23 +433,35 @@ class TestLoadMotFile:
             load_mot_file(mot_file)
 
     @pytest.mark.parametrize("field", ["id", "class"])
-    def test_smallest_integer_is_kept(self, tmp_path: Path, field: str) -> None:
-        """The smallest integer `np.intp` can hold is valid, although its absolute value does not fit."""
-        smallest = np.iinfo(np.intp).min
-        row = f"1,{smallest},10,20,30,40,1,1,1" if field == "id" else f"1,7,10,20,30,40,1,{smallest},1"
+    @pytest.mark.parametrize("value", [np.iinfo(np.intp).min, np.iinfo(np.intp).max])
+    def test_integer_limits_are_kept(self, tmp_path: Path, field: str, value: int) -> None:
+        """Both endpoints of the platform integer range are valid IDs and classes."""
+        row = f"1,{value},10,20,30,40,1,1,1" if field == "id" else f"1,7,10,20,30,40,1,{value},1"
         mot_file = tmp_path / "gt.txt"
         mot_file.write_text(f"{row}\n", encoding="utf-8")
 
         frame = load_mot_file(mot_file)[1]
 
-        np.testing.assert_array_equal(frame.ids if field == "id" else frame.classes, [smallest])
+        np.testing.assert_array_equal(frame.ids if field == "id" else frame.classes, [value])
+
+    @pytest.mark.skipif(np.iinfo(np.intp).bits < 64, reason="requires 64-bit IDs")
+    def test_large_ids_preserve_decimal_and_exponent_notation(self, tmp_path: Path) -> None:
+        """Truncate large numeric IDs towards zero without changing nearby ordinary detections."""
+        mot_file = tmp_path / "gt.txt"
+        mot_file.write_text(
+            "1,9007199254740993.9,10,20,30,40\n1,7,10,20,30,40\n1,-9.007199254740993e15,10,20,30,40\n",
+            encoding="utf-8",
+        )
+
+        frame = load_mot_file(mot_file)[1]
+
+        np.testing.assert_array_equal(frame.ids, [2**53 + 1, 7, -(2**53 + 1)])
 
     @pytest.mark.parametrize(
         "value",
         [
             pytest.param(int(np.iinfo(np.intp).max) + 1, id="above-largest"),
-            # 2048 below: the next float64 under the smallest 64-bit integer.
-            pytest.param(int(np.iinfo(np.intp).min) - 2048, id="below-smallest"),
+            pytest.param(int(np.iinfo(np.intp).min) - 1, id="below-smallest"),
         ],
     )
     def test_integer_just_out_of_range_raises(self, tmp_path: Path, value: int) -> None:
